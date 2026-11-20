@@ -107,7 +107,7 @@ def _assert_clean_sources(identity: dict[str, Any]) -> None:
             raise RuntimeError(f"{name} source is dirty; formal execution requires a clean frozen tree")
 
 
-def plan_summary(gpus: tuple[int, ...], output: Path) -> dict[str, Any]:
+def plan_summary(gpus: tuple[int, ...], output: Path, allow_shared_gpus: bool = False) -> dict[str, Any]:
     audit = audit_plan()
     tasks = scheduled_tasks()
     identity = execution_identity()
@@ -123,6 +123,7 @@ def plan_summary(gpus: tuple[int, ...], output: Path) -> dict[str, Any]:
         "tasks": len(tasks),
         "unique_scientific_configs": audit["unique_scientific_configs"],
         "physical_gpus": list(gpus),
+        "gpu_policy": "shared_if_not_full" if allow_shared_gpus else "idle_exclusive",
         "processes_per_gpu": 2,
         "concurrency": len(gpus) * 2,
         "first_wave_tasks": [task.task_id for task in tasks[: len(gpus) * 2]],
@@ -358,7 +359,7 @@ def _finalize(output: Path, task_count: int, index: dict[str, Any]) -> None:
     _write_status(output, status="accepted_complete", total=task_count, accepted=len(index["runs"]), remaining=0)
 
 
-def execute(gpus: tuple[int, ...], output: Path, resume: bool) -> None:
+def execute(gpus: tuple[int, ...], output: Path, resume: bool, allow_shared_gpus: bool = False) -> None:
     plan = load_plan()
     protocol_id = plan["experiment_id"]
     tasks = scheduled_tasks()
@@ -371,6 +372,7 @@ def execute(gpus: tuple[int, ...], output: Path, resume: bool) -> None:
         "execution": _freeze_signature(identity),
         "gpus": list(gpus),
         "processes_per_gpu": 2,
+        "gpu_policy": "shared_if_not_full" if allow_shared_gpus else "idle_exclusive",
         "data_audit": data_audit,
     }
     freeze_path = output / "freeze.json"
@@ -410,7 +412,7 @@ def execute(gpus: tuple[int, ...], output: Path, resume: bool) -> None:
         processes_per_gpu=2,
     )
     try:
-        with multi_gpu_resources(gpus) as devices:
+        with multi_gpu_resources(gpus, require_idle=not allow_shared_gpus) as devices:
             _atomic_json(output / "gpu-lease.json", devices)
             gate_ids = {task.task_id for task in tasks[: len(slots)]}
             gate_remaining = [task for task in tasks[: len(slots)] if task.task_id not in existing]
@@ -455,6 +457,11 @@ def main() -> None:
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--authorization")
+    parser.add_argument(
+        "--allow-shared-gpus",
+        action="store_true",
+        help="permit lightweight unlocked jobs on selected GPUs; paper1 ownership locks are still required",
+    )
     parser.add_argument("--worker-task", help=argparse.SUPPRESS)
     parser.add_argument("--completion", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -463,7 +470,7 @@ def main() -> None:
             parser.error("worker requires --completion")
         _worker(args.worker_task, args.output.resolve(), args.completion.resolve())
         return
-    summary = plan_summary(args.gpus, args.output.resolve())
+    summary = plan_summary(args.gpus, args.output.resolve(), args.allow_shared_gpus)
     print(json.dumps(summary, indent=2), flush=True)
     if not args.execute:
         return
@@ -472,7 +479,7 @@ def main() -> None:
         parser.error(f"formal execution requires --authorization {protocol_id}")
     if args.resume and not args.output.exists():
         parser.error("--resume requires an existing batch output")
-    execute(args.gpus, args.output.resolve(), args.resume)
+    execute(args.gpus, args.output.resolve(), args.resume, args.allow_shared_gpus)
 
 
 if __name__ == "__main__":

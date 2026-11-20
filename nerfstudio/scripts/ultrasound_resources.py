@@ -31,8 +31,12 @@ def _gpu_rows():
 
 
 @contextmanager
-def multi_gpu_resources(gpus):
-    """Hold one shared environment lease and exclusive locks for all requested physical GPUs."""
+def multi_gpu_resources(gpus, *, require_idle: bool = True):
+    """Hold one shared environment lease and exclusive locks for all requested physical GPUs.
+
+    ``require_idle=False`` permits coexistence with lightweight, unlocked jobs,
+    while still preventing another paper1 scheduler from claiming the same cards.
+    """
     requested = tuple(sorted(int(gpu) for gpu in gpus))
     if not requested or len(requested) != len(set(requested)):
         raise ValueError("Physical GPU indices must be a nonempty unique list.")
@@ -55,13 +59,24 @@ def multi_gpu_resources(gpus):
                     raise RuntimeError(f"Physical GPU {index} is already locked.") from error
                 handles.append(handle)
             current = _gpu_rows()
-            busy = [
-                index
-                for index in requested
-                if current[index]["memory_used_mib"] > 256 or current[index]["utilization_percent"] > 5
-            ]
-            if busy:
-                raise RuntimeError(f"Requested physical GPUs are not idle: {busy}")
+            if require_idle:
+                busy = [
+                    index
+                    for index in requested
+                    if current[index]["memory_used_mib"] > 256 or current[index]["utilization_percent"] > 5
+                ]
+                if busy:
+                    raise RuntimeError(f"Requested physical GPUs are not idle: {busy}")
+            else:
+                # Two paper1 workers peak well below this headroom in the bounded
+                # probe; refuse genuinely full cards even in shared mode.
+                insufficient = [
+                    index
+                    for index in requested
+                    if current[index]["memory_total_mib"] - current[index]["memory_used_mib"] < 4096
+                ]
+                if insufficient:
+                    raise RuntimeError(f"Requested physical GPUs lack 4096 MiB free headroom: {insufficient}")
             yield {index: current[index] for index in requested}
         finally:
             for handle in reversed(handles):

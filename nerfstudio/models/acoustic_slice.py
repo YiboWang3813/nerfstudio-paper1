@@ -29,10 +29,13 @@ class AcousticSliceModel(Model):
 
     def get_metrics_dict(self, outputs, batch):
         mse = F.mse_loss(outputs["ultrasound"].clamp(0, 1), batch["image"].to(self.device).clamp(0, 1))
-        return {
+        metrics = {
             "psnr": -10 * torch.log10(mse),
             "num_parameters": torch.tensor(sum(p.numel() for p in self.parameters()), device=self.device),
         }
+        if hasattr(self, "gaussians") and "means" in self.gaussians:
+            metrics["num_gaussians"] = torch.tensor(len(self.gaussians["means"]), device=self.device)
+        return metrics
 
     def get_image_metrics_and_images(self, outputs, batch):
         pred, target = outputs["ultrasound"].clamp(0, 1), batch["image"].to(self.device).clamp(0, 1)

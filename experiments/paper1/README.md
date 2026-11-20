@@ -7,6 +7,9 @@
 | 八方法原生配置生成 | `nerfstudio/configs/ultrasound_protocol.py` |
 | 冻结算法配置快照 | `nerfstudio/configs/ultrasound_protocols/` |
 | 冻结原生配置来源 | `nerfstudio/configs/ultrasound_protocol.py` |
+| 统一消融 270-task 规范 | `experiments/paper1/matrices/add_ablation.json` |
+| 四卡批量入口 | `bin/paper1 ablation-batch`（默认只打印计划，必须显式授权才执行） |
+| 消融结果验收 | `bin/paper1 ablation-results` |
 | 数据准备与包校验 | `scripts/ultrasound/{prepare_manifest,freeze_datasets,package_dataset,publish_dataset}.py` |
 | 原生工程短程验证 | `scripts/ultrasound/smoke_matrix.py` |
 | 代表 sweep 的实际指标对照 | [八方法结果](../../../docs/experiments/native-5k-liver-l1/report.md) |

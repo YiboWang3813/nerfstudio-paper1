@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "experiment_id": "add-ablation-native-afgm-v1",
+  "status": "prepared_not_authorized",
+  "method": "ours",
+  "dataset_version": "p100k-native-v2",
+  "seed": 42,
+  "initial_gaussians": 1000000,
+  "iterations": 30000,
+  "checkpoint": "final_30000",
+  "metric_protocol": "pyiqa-0.1.7",
+  "metrics": ["psnr", "l1", "ssim", "lpips", "dists", "gmsd", "num_gaussians"],
+  "structural": {
+    "datasets": {
+      "synthetic_liver": ["l1", "l2", "l3", "r1", "r2", "r3"],
+      "tus_rec_2024_qc": [
+        "010_LH_Per_C_DtP_qc_0140_0514",
+        "010_LH_Per_L_DtP_qc_0005_0370",
+        "010_RH_Per_L_DtP_qc_0005_0574",
+        "011_LH_Per_S_PtD_qc_0008_0447",
+        "011_RH_Per_L_DtP_qc_0007_0584",
+        "011_LH_Par_S_PtD_qc_0112_0224"
+      ]
+    },
+    "unique_variants_per_sweep": 16,
+    "table_order": {
+      "joint": [
+        "A0P0C0", "A1P0C0", "A0P0C1", "A1P0C1",
+        "A0P1C0", "A1P1C0", "A0P1C1", "A1P1C1"
+      ],
+      "afgm": ["MP", "MG-S", "MG-A", "AFGM"],
+      "plgr": ["Plane", "Fixed", "Adaptive", "Fixed+Simple", "Fixed+Full"],
+      "cgas": ["GD", "RGD", "RGD+OP", "RGD+LP", "Full CGAS"]
+    }
+  },
+  "sensitivity": {
+    "representatives": {
+      "synthetic_liver": "l1",
+      "tus_rec_2024_qc": "010_LH_Per_L_DtP_qc_0005_0370"
+    },
+    "afgm_rho": [0.60, 0.75, 0.90, 1.00, 1.10, 1.25, 1.50],
+    "plgr": {
+      "sigma_ele_mm": [0.8, 1.0, 1.5, 2.0],
+      "beta": [0.4, 0.6, 0.8, 1.0],
+      "lambda_ray": [0.2, 0.35, 0.55, 0.75, 1.0],
+      "Nq": [1, 2, 3],
+      "half_window_mm": [1.0, 2.0, 3.0, 4.0]
+    },
+    "cgas": {
+      "qd": [0.96, 0.98, 0.99],
+      "B": [0.001, 0.005, 0.05],
+      "qp": [0.05, 0.10, 0.15],
+      "qA": [0.70, 0.80, 0.90],
+      "tau_alpha": [0.00005, 0.0001, 0.0005]
+    }
+  },
+  "defaults": {
+    "rho": 1.0,
+    "sigma_ele_mm": 1.0,
+    "beta": 0.8,
+    "lambda_ray": 0.55,
+    "Nq": 3,
+    "half_window_mm": 2.0,
+    "qd": 0.98,
+    "B": 0.05,
+    "qp": 0.10,
+    "qA": 0.80,
+    "tau_alpha": 0.0001
+  },
+  "expected_unique_runs": {
+    "structural": 192,
+    "afgm_sensitivity_nondefault": 12,
+    "plgr_sensitivity_nondefault": 30,
+    "cgas_sensitivity_nondefault": 36,
+    "total": 270,
+    "historical_reuse": 0,
+    "current_native_reuse": 0
+  }
+}

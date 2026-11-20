@@ -33,7 +33,24 @@ def main():
 def dispatch():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=["identity", "train", "eval", "render", "viewer", "build", "prepare", "preflight", "test", "artifacts", "matrix", "history"]
+        "command",
+        choices=[
+            "identity",
+            "train",
+            "eval",
+            "render",
+            "viewer",
+            "build",
+            "prepare",
+            "preflight",
+            "test",
+            "artifacts",
+            "matrix",
+            "history",
+            "ablation-audit",
+            "ablation-batch",
+            "ablation-results",
+        ],
     )
     args = parser.parse_args(sys.argv[1:2])
     remaining = sys.argv[2:]
@@ -48,6 +65,16 @@ def dispatch():
 
         sys.argv = ["paper1 artifacts"] + remaining
         paper1_artifacts.main()
+        return
+    if args.command == "ablation-audit":
+        module = importlib.import_module("nerfstudio.configs.ultrasound_ablation_protocol")
+        print(json.dumps(module.audit_plan(), indent=2))
+        return
+    if args.command in ("ablation-batch", "ablation-results"):
+        module_name = "ultrasound_ablation_batch" if args.command == "ablation-batch" else "ultrasound_ablation_results"
+        module = importlib.import_module("nerfstudio.scripts." + module_name)
+        sys.argv = [f"paper1 {args.command}"] + remaining
+        module.main()
         return
     if args.command == "test":
         import pytest

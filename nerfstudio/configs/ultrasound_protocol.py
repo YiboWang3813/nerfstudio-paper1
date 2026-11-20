@@ -203,6 +203,11 @@ def production_config(method, manifest: Path, output: Path):
         ("initial_quats_wxyz", "quats_init"),
     ]:
         setattr(cfg.pipeline, name, tuple(sampler[key]) if isinstance(sampler[key], list) else sampler[key])
+    # The adopted comparison protocol used a dataset-specific importance-sampling
+    # threshold for Ours.  Preserve it in native runs so an MP anchor and its AFGM
+    # counterpart differ only in the dataparser geometry.
+    if method == "ours":
+        cfg.pipeline.intensity_threshold = 0.05 if dataset == "synthetic_liver" else 0.03
     needed = set(source["loss"]["needed_losses"])
     cfg.pipeline.model.l1_weight = source["loss"]["lambdas"]["l1"] if "l1" in needed else 0.0
     cfg.pipeline.model.ssim_weight = source["loss"]["lambdas"]["ssim"]

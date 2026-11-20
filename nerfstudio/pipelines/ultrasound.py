@@ -26,6 +26,9 @@ class UltrasoundPipelineConfig(VanillaPipelineConfig):
     initial_scales_mm: tuple[float, float, float] = (0.3, 0.3, 0.3)
     initial_quats_wxyz: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
     evaluation_output: Path | None = None
+    protocol_id: str | None = None
+    protocol_task_id: str | None = None
+    scientific_config_sha256: str | None = None
 
 
 class UltrasoundPipeline(VanillaPipeline):
@@ -120,6 +123,9 @@ class UltrasoundPipeline(VanillaPipeline):
             metadata = self.datamanager.eval_dataset.metadata
             receipt = {
                 "step": step,
+                "protocol_id": self.config.protocol_id,
+                "protocol_task_id": self.config.protocol_task_id,
+                "scientific_config_sha256": self.config.scientific_config_sha256,
                 "dataset_version": metadata["dataset_version"],
                 "manifest_sha256": metadata["manifest_sha256"],
                 "parser_identity_sha256": metadata["parser_identity_sha256"],

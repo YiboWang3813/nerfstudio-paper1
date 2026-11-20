@@ -47,6 +47,8 @@ def test_frozen_protocol_and_native_serialization(method, manifest, tmp_path):
         assert cfg.pipeline.model.l1_weight == 0
     else:
         assert cfg.pipeline.model.num_gaussians == 1000000
+    if method == "ours":
+        assert cfg.pipeline.intensity_threshold == 0.03
     with pytest.raises(ValueError, match="Unsupported"):
         update_dataclass(cfg.pipeline.model, {"unknown_scientific_option": True})
 

@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,7 +23,13 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from nerfstudio.configs.ultrasound_ablation_protocol import all_tasks, audit_plan, config_for_task, load_plan
+from nerfstudio.configs.ultrasound_ablation_protocol import (
+    all_tasks,
+    audit_data_contracts,
+    audit_plan,
+    config_for_task,
+    load_plan,
+)
 from nerfstudio.scripts.ultrasound_ablation_results import (
     expected_contracts,
     export_paper_sources,
@@ -34,6 +41,8 @@ from nerfstudio.utils.ultrasound_provenance import execution_identity
 
 WORKSPACE = Path("/home/yibo/paper1")
 DEFAULT_OUTPUT = WORKSPACE / "outputs/production/add-ablation-native-afgm-v1"
+MINIMUM_START_FREE_BYTES = 80 * 2**30
+MINIMUM_CONTINUE_FREE_BYTES = 40 * 2**30
 
 
 def parse_gpus(value: str) -> tuple[int, ...]:
@@ -102,8 +111,13 @@ def plan_summary(gpus: tuple[int, ...], output: Path) -> dict[str, Any]:
     audit = audit_plan()
     tasks = scheduled_tasks()
     identity = execution_identity()
+    available = shutil.disk_usage(WORKSPACE / "outputs").free
+    sources_clean = all(not item["dirty"] for item in identity["sources"].values())
+    status = "ready" if sources_clean and available >= MINIMUM_START_FREE_BYTES else "source_not_frozen"
+    if sources_clean and available < MINIMUM_START_FREE_BYTES:
+        status = "insufficient_storage"
     return {
-        "status": "ready" if all(not item["dirty"] for item in identity["sources"].values()) else "source_not_frozen",
+        "status": status,
         "training_started": False,
         "protocol_id": audit["experiment_id"],
         "tasks": len(tasks),
@@ -114,6 +128,11 @@ def plan_summary(gpus: tuple[int, ...], output: Path) -> dict[str, Any]:
         "first_wave_tasks": [task.task_id for task in tasks[: len(gpus) * 2]],
         "maximum_waves_if_synchronous": math.ceil(len(tasks) / (len(gpus) * 2)),
         "output": str(output),
+        "storage": {
+            "available_gib": available / 2**30,
+            "minimum_start_gib": MINIMUM_START_FREE_BYTES / 2**30,
+            "minimum_continue_gib": MINIMUM_CONTINUE_FREE_BYTES / 2**30,
+        },
         "source_identity": _freeze_signature(identity),
     }
 
@@ -138,6 +157,13 @@ def _load_index(path: Path, protocol_id: str) -> dict[str, Any]:
 
 def _write_status(output: Path, **fields) -> None:
     _atomic_json(output / "scheduler-status.json", {"updated_unix": time.time(), **fields})
+
+
+def _assert_free_disk(output: Path, minimum: int) -> None:
+    root = output if output.exists() else WORKSPACE / "outputs"
+    available = shutil.disk_usage(root).free
+    if available < minimum:
+        raise RuntimeError(f"Insufficient free disk: {available / 2**30:.1f} GiB; require {minimum / 2**30:.1f} GiB")
 
 
 def _worker(task_id: str, output: Path, completion: Path) -> None:
@@ -212,13 +238,17 @@ def _launch(task, gpu: int, output: Path):
         "--completion",
         str(completion),
     ]
-    process = subprocess.Popen(
-        command,
-        env=environment,
-        stdout=stream,
-        stderr=subprocess.STDOUT,
-        preexec_fn=_terminate_with_parent,  # noqa: PLW1509 - scheduler is deliberately single-threaded
-    )
+    try:
+        process = subprocess.Popen(
+            command,
+            env=environment,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            preexec_fn=_terminate_with_parent,  # noqa: PLW1509 - scheduler is deliberately single-threaded
+        )
+    except BaseException:
+        stream.close()
+        raise
     return {"process": process, "task": task, "gpu": gpu, "stream": stream, "log": log_path}
 
 
@@ -238,7 +268,16 @@ def _accept_finished(item, output: Path, index: dict[str, Any]) -> None:
 
 
 def _run_first_wave(tasks, slots, output, index):
-    running = [_launch(task, gpu, output) for task, gpu in zip(tasks, slots)]
+    running = []
+    try:
+        for task, gpu in zip(tasks, slots):
+            running.append(_launch(task, gpu, output))
+    except BaseException:
+        for item in running:
+            item["process"].terminate()
+            item["process"].wait()
+            item["stream"].close()
+        raise
     errors = []
     try:
         for item in running:
@@ -267,7 +306,13 @@ def _run_dynamic(tasks, slots, output, index):
     try:
         while queue or running:
             while queue and free and failure is None:
-                running.append(_launch(queue.popleft(), free.pop(0), output))
+                try:
+                    _assert_free_disk(output, MINIMUM_CONTINUE_FREE_BYTES)
+                    running.append(_launch(queue.popleft(), free.pop(0), output))
+                except Exception as error:
+                    failure = error
+            if failure is not None and not running:
+                break
             finished = [item for item in running if item["process"].poll() is not None]
             if not finished:
                 time.sleep(1)
@@ -319,11 +364,14 @@ def execute(gpus: tuple[int, ...], output: Path, resume: bool) -> None:
     tasks = scheduled_tasks()
     identity = execution_identity()
     _assert_clean_sources(identity)
+    _assert_free_disk(output, MINIMUM_START_FREE_BYTES)
+    data_audit = audit_data_contracts()
     freeze = {
         "protocol_id": protocol_id,
         "execution": _freeze_signature(identity),
         "gpus": list(gpus),
         "processes_per_gpu": 2,
+        "data_audit": data_audit,
     }
     freeze_path = output / "freeze.json"
     if output.exists() and any(output.iterdir()) and not resume:

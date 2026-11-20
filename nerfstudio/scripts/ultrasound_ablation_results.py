@@ -26,6 +26,67 @@ from nerfstudio.configs.ultrasound_ablation_protocol import (
     scientific_hash,
 )
 
+PAPER_LABELS = {
+    "joint": {},
+    "afgm": {"MP": "MP", "MG-S": "MG-S", "MG-A": "MG-A", "AFGM": "AFGM"},
+    "plgr": {
+        "Plane": "Plane",
+        "Fixed": "Fixed",
+        "Adaptive": "Adaptive",
+        "Fixed+Simple": "Fixed + Simple",
+        "Fixed+Full": "Fixed + Full",
+    },
+    "cgas": {
+        "GD": "GD + AP",
+        "RGD": "RGD",
+        "RGD+OP": "RGD + AP",
+        "RGD+LP": "RGD + LP",
+        "Full CGAS": "Full CGAS",
+    },
+}
+
+
+STRUCTURAL_CONTRASTS = {
+    "joint": [
+        ("AFGM", "A0P0C0", "A1P0C0"),
+        ("AFGM", "A0P0C1", "A1P0C1"),
+        ("AFGM", "A0P1C0", "A1P1C0"),
+        ("AFGM", "A0P1C1", "A1P1C1"),
+        ("PLGR", "A0P0C0", "A0P1C0"),
+        ("PLGR", "A1P0C0", "A1P1C0"),
+        ("PLGR", "A0P0C1", "A0P1C1"),
+        ("PLGR", "A1P0C1", "A1P1C1"),
+        ("CGAS", "A0P0C0", "A0P0C1"),
+        ("CGAS", "A1P0C0", "A1P0C1"),
+        ("CGAS", "A0P1C0", "A0P1C1"),
+        ("CGAS", "A1P1C0", "A1P1C1"),
+    ],
+    "afgm": [("pose", "MP", "MG-S"), ("pose", "MP", "MG-A"), ("pose", "MP", "AFGM")],
+    "plgr": [
+        ("local", "Plane", "Fixed"),
+        ("local", "Fixed", "Adaptive"),
+        ("global", "Fixed", "Fixed+Simple"),
+        ("global", "Fixed+Simple", "Fixed+Full"),
+    ],
+    "cgas": [
+        ("densification", "GD", "RGD+OP"),
+        ("pruning", "RGD", "RGD+OP"),
+        ("pruning", "RGD+OP", "RGD+LP"),
+        ("pruning", "RGD+LP", "Full CGAS"),
+    ],
+}
+
+
+METRIC_DIRECTIONS = {
+    "psnr": ("higher", 1),
+    "l1": ("lower", -1),
+    "ssim": ("higher", 1),
+    "lpips": ("lower", -1),
+    "dists": ("lower", -1),
+    "gmsd": ("lower", -1),
+    "num_gaussians": ("lower_complexity", -1),
+}
+
 
 def _parser_identity(cfg, manifest_sha256: str) -> str:
     parser = cfg.pipeline.datamanager.dataparser
@@ -205,6 +266,32 @@ def _aggregate(values: list[float]) -> tuple[float, float]:
     return statistics.fmean(values), statistics.stdev(values)
 
 
+def _paper_label(table: str, variant: str) -> str:
+    return PAPER_LABELS[table].get(variant, variant)
+
+
+def _structural_metrics_by_variant(metrics_by_task, contracts, plan):
+    result = {}
+    for table, order in plan["structural"]["table_order"].items():
+        for dataset, sweeps in plan["structural"]["datasets"].items():
+            for sweep in sweeps:
+                for variant in order:
+                    consumer = "joint" if table == "joint" else f"{table}:{variant}"
+                    matches = [
+                        task_id
+                        for task_id, contract in contracts.items()
+                        if contract["family"] == "structural"
+                        and contract["dataset"] == dataset
+                        and contract["sweep"] == sweep
+                        and consumer in contract["consumers"]
+                        and (table != "joint" or contract["variant"] == variant)
+                    ]
+                    if len(matches) != 1:
+                        raise ValueError(f"{table}/{dataset}/{sweep}/{variant}: expected one structural source")
+                    result[table, dataset, sweep, variant] = metrics_by_task[matches[0]]
+    return result
+
+
 def export_paper_sources(
     output: Path, metrics_by_task: dict[str, dict[str, float]], contracts: dict[str, dict[str, Any]]
 ) -> None:
@@ -214,6 +301,7 @@ def export_paper_sources(
     dataset_labels = {"synthetic_liver": "Liver", "tus_rec_2024_qc": "Arm"}
     raw = []
     for task_id, contract in contracts.items():
+        population = metrics_by_task[task_id]["num_gaussians"]
         raw.append(
             {
                 "task_id": task_id,
@@ -222,6 +310,7 @@ def export_paper_sources(
                 "sweep": contract["sweep"],
                 "variant": contract["variant"],
                 **metrics_by_task[task_id],
+                "num_gaussians_k": population / 1000.0,
             }
         )
     _write_tsv(output / "all-runs.tsv", raw)
@@ -244,15 +333,54 @@ def export_paper_sources(
                     raise ValueError(f"{table}/{dataset}/{variant}: expected six equal-weight sweeps")
                 row: dict[str, Any] = {
                     "dataset": dataset_labels[dataset],
-                    "variant": variant,
+                    "variant": _paper_label(table, variant),
+                    "protocol_variant": variant,
                     "n_sweeps": len(task_ids),
                 }
                 for metric in required_metrics:
                     mean, sample_sd = _aggregate([metrics_by_task[task_id][metric] for task_id in task_ids])
                     row[f"{metric}_mean"] = mean
                     row[f"{metric}_sample_sd"] = sample_sd
+                    if metric == "num_gaussians":
+                        row["num_gaussians_k_mean"] = mean / 1000.0
+                        row["num_gaussians_k_sample_sd"] = sample_sd / 1000.0
                 rows.append(row)
         _write_tsv(output / f"structural-{table}.tsv", rows)
+
+    structural = _structural_metrics_by_variant(metrics_by_task, contracts, plan)
+    contrast_rows = []
+    for table, contrasts in STRUCTURAL_CONTRASTS.items():
+        for dataset, sweeps in plan["structural"]["datasets"].items():
+            for component, before, after in contrasts:
+                for metric in required_metrics:
+                    before_values = [structural[table, dataset, sweep, before][metric] for sweep in sweeps]
+                    after_values = [structural[table, dataset, sweep, after][metric] for sweep in sweeps]
+                    deltas = [new - old for old, new in zip(before_values, after_values)]
+                    direction, sign = METRIC_DIRECTIONS[metric]
+                    favorable = [delta * sign for delta in deltas]
+                    tolerance = 1e-6
+                    contrast_rows.append(
+                        {
+                            "table": table,
+                            "component": component,
+                            "dataset": dataset_labels[dataset],
+                            "before_variant": _paper_label(table, before),
+                            "after_variant": _paper_label(table, after),
+                            "before_protocol_variant": before,
+                            "after_protocol_variant": after,
+                            "n_sweeps": len(sweeps),
+                            "metric": metric,
+                            "direction": direction,
+                            "before_mean": statistics.fmean(before_values),
+                            "after_mean": statistics.fmean(after_values),
+                            "mean_delta_after_minus_before": statistics.fmean(deltas),
+                            "sample_sd_delta": statistics.stdev(deltas),
+                            "after_better": sum(value > tolerance for value in favorable),
+                            "ties": sum(abs(value) <= tolerance for value in favorable),
+                            "after_worse": sum(value < -tolerance for value in favorable),
+                        }
+                    )
+    _write_tsv(output / "structural-contrasts.tsv", contrast_rows)
 
     representatives = plan["sensitivity"]["representatives"]
     full = {
@@ -279,7 +407,9 @@ def export_paper_sources(
                 "y": y,
                 "is_default": int(is_default),
                 **values,
+                "num_gaussians_k": values["num_gaussians"] / 1000.0,
                 **{f"delta_{metric}": values[metric] - anchor[metric] for metric in required_metrics},
+                "delta_num_gaussians_k": (values["num_gaussians"] - anchor["num_gaussians"]) / 1000.0,
             }
         )
 

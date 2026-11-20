@@ -7,7 +7,7 @@ from collections import Counter
 import pytest
 import torch
 
-from nerfstudio.configs.ultrasound_ablation_protocol import all_tasks, audit_plan, config_for_task
+from nerfstudio.configs.ultrasound_ablation_protocol import all_tasks, audit_plan, config_for_task, scientific_hash
 from nerfstudio.models.acoustic_slice import AcousticSliceModel
 from nerfstudio.scripts.ultrasound_ablation_batch import parse_gpus, scheduled_tasks
 from nerfstudio.scripts.ultrasound_ablation_results import (
@@ -90,6 +90,17 @@ def test_sensitivity_axes_change_only_the_named_native_fields(tmp_path):
     assert tau.pipeline.model.density.prune_echo_alpha == 5e-5
 
 
+def test_scientific_hash_covers_trainer_execution_semantics(tmp_path):
+    task = _task(all_tasks(), dataset="synthetic_liver", variant="A1P1C1")
+    config = config_for_task(task, tmp_path)
+    frozen = scientific_hash(config)
+    config.mixed_precision = True
+    assert scientific_hash(config) != frozen
+    config.mixed_precision = False
+    config.steps_per_save -= 1
+    assert scientific_hash(config) != frozen
+
+
 def test_gaussian_population_is_an_explicit_evaluation_metric():
     model = object.__new__(AcousticSliceModel)
     torch.nn.Module.__init__(model)
@@ -124,11 +135,26 @@ def test_result_contract_and_paper_exports_cover_the_whole_matrix(tmp_path):
         "structural-afgm.tsv": 8,
         "structural-plgr.tsv": 10,
         "structural-cgas.tsv": 10,
+        "structural-contrasts.tsv": 322,
         "sensitivity.tsv": 96,
     }
     for filename, count in expected_rows.items():
         with (tmp_path / filename).open(newline="") as stream:
             assert len(list(csv.DictReader(stream, delimiter="\t"))) == count
+    with (tmp_path / "structural-cgas.tsv").open(newline="") as stream:
+        cgas = list(csv.DictReader(stream, delimiter="\t"))
+    assert [row["variant"] for row in cgas[:5]] == [
+        "GD + AP",
+        "RGD",
+        "RGD + AP",
+        "RGD + LP",
+        "Full CGAS",
+    ]
+    assert all(float(row["num_gaussians_k_mean"]) == 500.0 for row in cgas)
+    with (tmp_path / "structural-contrasts.tsv").open(newline="") as stream:
+        contrasts = list(csv.DictReader(stream, delimiter="\t"))
+    assert all(float(row["mean_delta_after_minus_before"]) == 0.0 for row in contrasts)
+    assert all(int(row["ties"]) == 6 for row in contrasts)
 
 
 def test_four_gpu_two_process_schedule_is_complete_and_starts_with_a_gate_wave():

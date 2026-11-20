@@ -68,7 +68,10 @@ def dispatch():
         return
     if args.command == "ablation-audit":
         module = importlib.import_module("nerfstudio.configs.ultrasound_ablation_protocol")
-        print(json.dumps(module.audit_plan(), indent=2))
+        report = module.audit_plan()
+        if "--data" in remaining:
+            report["data_audit"] = module.audit_data_contracts()
+        print(json.dumps(report, indent=2))
         return
     if args.command in ("ablation-batch", "ablation-results"):
         module_name = "ultrasound_ablation_batch" if args.command == "ablation-batch" else "ultrasound_ablation_results"

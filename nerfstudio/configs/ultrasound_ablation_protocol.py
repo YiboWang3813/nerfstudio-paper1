@@ -332,6 +332,20 @@ def scientific_identity(cfg) -> dict[str, Any]:
         "datamanager_seed": cfg.pipeline.datamanager.seed,
         "iterations": cfg.max_num_iterations,
         "final_evaluation_step": cfg.steps_per_eval_all_images,
+        "trainer": {
+            "machine": _plain(cfg.machine),
+            "steps_per_save": cfg.steps_per_save,
+            "steps_per_eval_batch": cfg.steps_per_eval_batch,
+            "steps_per_eval_image": cfg.steps_per_eval_image,
+            "steps_per_eval_all_images": cfg.steps_per_eval_all_images,
+            "mixed_precision": cfg.mixed_precision,
+            "use_grad_scaler": cfg.use_grad_scaler,
+            "save_only_latest_checkpoint": cfg.save_only_latest_checkpoint,
+            "gradient_accumulation_steps": _plain(cfg.gradient_accumulation_steps),
+            "load_dir": _plain(cfg.load_dir),
+            "load_step": cfg.load_step,
+            "load_checkpoint": _plain(cfg.load_checkpoint),
+        },
         "dataparser": _plain(parser),
         "sampler": {
             "num_gaussians": cfg.pipeline.model.num_gaussians,
@@ -390,9 +404,17 @@ def audit_plan(tasks: Iterable[AblationTask] | None = None) -> dict[str, Any]:
         assert digest not in hashes, (task.task_id, hashes.get(digest))
         hashes[digest] = task.task_id
         assert cfg.machine.seed == cfg.pipeline.datamanager.seed == plan["seed"]
+        assert cfg.machine.num_devices == cfg.machine.num_machines == 1
+        assert cfg.machine.device_type == "cuda"
         assert cfg.max_num_iterations == plan["iterations"]
-        assert cfg.pipeline.model.num_gaussians == plan["initial_gaussians"]
+        assert cfg.steps_per_save == plan["iterations"]
+        assert cfg.steps_per_eval_batch == cfg.steps_per_eval_image == 0
         assert cfg.steps_per_eval_all_images == plan["iterations"] - 1
+        assert cfg.save_only_latest_checkpoint
+        assert not cfg.mixed_precision and not cfg.use_grad_scaler
+        assert not cfg.gradient_accumulation_steps
+        assert cfg.load_dir is cfg.load_step is cfg.load_checkpoint is None
+        assert cfg.pipeline.model.num_gaussians == plan["initial_gaussians"]
         assert cfg.pipeline.model.full_metrics
         assert cfg.pipeline.intensity_threshold == (0.05 if task.dataset == "synthetic_liver" else 0.03)
         defaults, options = plan["defaults"], task.options
@@ -467,6 +489,43 @@ def audit_plan(tasks: Iterable[AblationTask] | None = None) -> dict[str, Any]:
         "current_native_reuse": 0,
         "main_vs_afgm_only_pose_differences_verified": len(structural_cases),
         "consumer_counts": dict(sorted(consumer_counts.items())),
+    }
+
+
+def audit_data_contracts() -> dict[str, Any]:
+    """Verify every selected payload and all four pose-parser paths before GPU work."""
+    plan = load_plan()
+    structural = structural_tasks(plan)
+    variants = ("A0P1C1", "A1P1C1", "MG-S", "MG-A")
+    checked = []
+    for dataset, sweeps in plan["structural"]["datasets"].items():
+        for sweep in sweeps:
+            manifest = json.loads((DATA_ROOT / dataset / plan["dataset_version"] / sweep / "manifest.json").read_text())
+            for index, variant in enumerate(variants):
+                task = next(
+                    task
+                    for task in structural
+                    if task.dataset == dataset and task.sweep == sweep and task.variant == variant
+                )
+                cfg = config_for_task(task, Path("/tmp/add-ablation-data-audit"))
+                parser_config = cfg.pipeline.datamanager.dataparser
+                # The first path verifies both train/test payload hashes. The other
+                # pose paths reuse those exact arrays and exercise geometry only.
+                parser_config.verify_hashes = index == 0
+                parser = parser_config.setup()
+                train = parser.get_dataparser_outputs("train")
+                test = parser.get_dataparser_outputs("test")
+                assert train.metadata["frame_ids"] == manifest["splits"]["train"]["frame_ids"]
+                assert test.metadata["frame_ids"] == manifest["splits"]["test"]["frame_ids"]
+                assert train.metadata["manifest_sha256"] == test.metadata["manifest_sha256"]
+                assert train.metadata["parser_identity_sha256"] == test.metadata["parser_identity_sha256"]
+                checked.append(task.task_id)
+    return {
+        "status": "data_contracts_verified",
+        "cases": sum(len(sweeps) for sweeps in plan["structural"]["datasets"].values()),
+        "payload_hash_verified_cases": sum(len(sweeps) for sweeps in plan["structural"]["datasets"].values()),
+        "pose_parser_paths": len(checked),
+        "variants": list(variants),
     }
 
 

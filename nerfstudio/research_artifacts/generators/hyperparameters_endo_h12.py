@@ -189,7 +189,7 @@ def h1(rows):
     write_tsv(OUT / "H1_AFGM_plotted_data.tsv", plotted)
 
 
-def h2(rows):
+def h2(rows, *, beta_ylim=(-0.18, 0.24)):
     fig, axes = plt.subplots(5, 1, figsize=(3.5, 3.7))
     fig.subplots_adjust(left=0.108, right=0.995, bottom=0.082, top=0.98, hspace=0.66)
     plgr_datasets = [("Liver", "#2E7D32", "*", "-"), ("Arm", "#7B3294", "D", "--")]
@@ -201,7 +201,7 @@ def h2(rows):
             [-0.8, -0.5, -0.2, 0.1, 0.4],
             "upper left",
         ),
-        "beta": ((0.35, 1.05), [0.4, 0.6, 0.8, 1], (-0.18, 0.24), [-0.15, -0.05, 0.05, 0.15], "upper left"),
+        "beta": ((0.35, 1.05), [0.4, 0.6, 0.8, 1], beta_ylim, [-0.15, -0.05, 0.05, 0.15], "upper left"),
         "lambda_ray": ((0.15, 1.05), [0.2, 0.4, 0.6, 0.8, 1], (-0.065, 0.035), [-0.06, -0.03, 0, 0.03], "upper left"),
         "Nq": ((0.75, 3.25), [1, 2, 3], (-0.83, 0.17), [-0.8, -0.5, -0.2, 0.1], "lower left"),
         "half_window": ((0.70, 4.30), [1, 2, 3, 4], (-0.032, 0.018), [-0.03, -0.01, 0.01], "upper left"),
